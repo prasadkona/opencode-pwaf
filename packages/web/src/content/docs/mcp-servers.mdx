@@ -509,3 +509,124 @@ Alternatively, you can add something like this to your [AGENTS.md](/docs/rules/)
 ```md title="AGENTS.md"
 If you are unsure how to do something, use `gh_grep` to search code examples from GitHub.
 ```
+
+---
+
+## Databricks Managed MCP Servers
+
+OpenCode automatically connects to Databricks managed MCP servers when Databricks credentials are configured. No additional setup is required for the SQL server (Tier 1). Unity Catalog Functions, Vector Search, and Genie Spaces require explicit config (Tier 2).
+
+---
+
+### Prerequisites
+
+Databricks credentials must be configured before managed MCP servers will connect. See the [Databricks provider docs](/docs/providers#databricks) for authentication options.
+
+---
+
+### Tier 1 — Databricks SQL (auto-enabled)
+
+The SQL MCP server is automatically enabled when Databricks credentials are available. It exposes your Databricks SQL warehouses as tools the LLM can query directly.
+
+To disable the SQL server:
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "databricks": {
+    "mcp": {
+      "sql": { "enabled": false }
+    }
+  }
+}
+```
+
+---
+
+### Tier 2 — Unity Catalog Functions
+
+Expose Unity Catalog Python and SQL functions as LLM tools. One server entry is created per `catalog/schema` pair.
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "databricks": {
+    "mcp": {
+      "functions": [
+        { "catalog": "system", "schema": "ai" },
+        { "catalog": "my_catalog", "schema": "my_schema" }
+      ]
+    }
+  }
+}
+```
+
+---
+
+### Tier 2 — Vector Search
+
+Expose Databricks Vector Search indexes for semantic retrieval.
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "databricks": {
+    "mcp": {
+      "vectorSearch": [
+        { "catalog": "prod", "schema": "embeddings" }
+      ]
+    }
+  }
+}
+```
+
+---
+
+### Tier 2 — Genie Spaces
+
+Expose Databricks Genie Spaces for natural language SQL exploration.
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "databricks": {
+    "mcp": {
+      "genie": [
+        { "spaceId": "01f0abc123def456", "name": "sales-analytics" }
+      ]
+    }
+  }
+}
+```
+
+---
+
+### Full Databricks config example
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "databricks": {
+    "host": "https://myworkspace.cloud.databricks.com",
+    "mcp": {
+      "functions": [
+        { "catalog": "system", "schema": "ai" }
+      ],
+      "vectorSearch": [
+        { "catalog": "prod", "schema": "docs_idx" }
+      ],
+      "genie": [
+        { "spaceId": "01f0abc123def456", "name": "finance" }
+      ]
+    }
+  }
+}
+```
+
+The auto-generated server keys follow this naming convention:
+- `databricks-sql`
+- `databricks-functions-{catalog}-{schema}`
+- `databricks-vector-search-{catalog}-{schema}`
+- `databricks-genie-{name-or-spaceId}`
+
+You can override any auto-generated entry by adding a matching key to `mcp` directly in your config. Your explicit entry takes precedence.

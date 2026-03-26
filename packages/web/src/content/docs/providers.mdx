@@ -1962,3 +1962,78 @@ If you are having trouble with configuring a provider, check the following:
    - Make sure the provider ID used in the `/connect` command matches the ID in your opencode config.
    - The right npm package is used for the provider. For example, use `@ai-sdk/cerebras` for Cerebras. And for all other OpenAI-compatible providers, use `@ai-sdk/openai-compatible` (for `/v1/chat/completions`); if a model uses `/v1/responses`, use `@ai-sdk/openai`. For mixed setups under one provider, you can override per model via `provider.npm`.
    - Check correct API endpoint is used in the `options.baseURL` field.
+
+---
+
+## Databricks
+
+OpenCode integrates with [Databricks Foundation Model API (FMAPI)](https://docs.databricks.com/aws/en/machine-learning/foundation-models/) serving endpoints. Three authentication methods are supported.
+
+---
+
+### Authentication
+
+#### Option 1 — Personal Access Token (PAT)
+
+Run `/connect` in the TUI, select **Databricks**, then choose **Personal Access Token (PAT)**. You will be prompted for your workspace URL and a token.
+
+Alternatively, set environment variables:
+
+```bash
+export DATABRICKS_HOST=https://myworkspace.cloud.databricks.com
+export DATABRICKS_TOKEN=dapi...
+```
+
+#### Option 2 — OAuth M2M (Service Principal)
+
+Set the client ID and secret for your Databricks service principal:
+
+```bash
+export DATABRICKS_HOST=https://myworkspace.cloud.databricks.com
+export DATABRICKS_CLIENT_ID=<client-id>
+export DATABRICKS_CLIENT_SECRET=<client-secret>
+```
+
+Tokens are fetched automatically and cached between requests.
+
+#### Option 3 — OAuth U2M (Browser)
+
+Run `/connect` in the TUI, select **Databricks**, then choose **Sign in with Databricks (browser)**. OpenCode will open your browser to the workspace login page and store the resulting tokens in `auth.json`. Tokens are refreshed automatically.
+
+---
+
+### Config
+
+Add the `databricks` provider to your `opencode.json` with the models you want to use. Use `@databricks/ai-sdk-provider` as the npm package.
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "databricks": {
+      "npm": "@databricks/ai-sdk-provider",
+      "options": {
+        "host": "https://myworkspace.cloud.databricks.com"
+      },
+      "models": {
+        "databricks-meta-llama-3-3-70b-instruct": {
+          "name": "Llama 3.3 70B Instruct",
+          "limit": { "context": 128000, "output": 8192 },
+          "capabilities": { "toolcall": true }
+        },
+        "databricks-claude-sonnet-4-5": {
+          "name": "Claude Sonnet 4.5",
+          "limit": { "context": 200000, "output": 8192 },
+          "capabilities": { "toolcall": true, "attachment": true }
+        }
+      }
+    }
+  }
+}
+```
+
+The `options.host` field overrides the `DATABRICKS_HOST` env var.
+
+:::tip
+Run `/models` in the TUI to verify that your Databricks models appear.
+:::

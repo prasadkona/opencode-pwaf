@@ -45,7 +45,10 @@ import { fromNodeProviderChain } from "@aws-sdk/credential-providers"
 import { GoogleAuth } from "google-auth-library"
 import { ProviderTransform } from "./transform"
 import { Installation } from "../installation"
+import { Process } from "../util/process"
 import { ModelID, ProviderID } from "./schema"
+import { resolveDatabricksCredentials, createDatabricksOpenCodeLoader, discoverModels, toOpenCodeModels } from "./databricks"
+import type { StoredOauthTokens } from "./databricks"
 
 const DEFAULT_CHUNK_TIMEOUT = 300_000
 
@@ -138,6 +141,8 @@ export namespace Provider {
     getModel?: CustomModelLoader
     vars?: CustomVarsLoader
     options?: Record<string, any>
+    /** Dynamically discovered models to merge into the provider */
+    models?: Record<string, Partial<Model>>
   }>
 
   function useLanguageModel(sdk: any) {
@@ -657,6 +662,80 @@ export namespace Provider {
         },
       }
     },
+    databricks: async (input) => {
+      // Uses local databricks module for all auth and LLM logic
+      const config = await Config.get()
+      const providerConfig = config.provider?.["databricks"]
+
+      // Get stored OAuth tokens from OpenCode's auth store (for U2M browser login)
+      const storedAuth = await Auth.get(input.id)
+      let storedOauth: StoredOauthTokens | undefined
+      if (storedAuth?.type === "oauth") {
+        const oauth = storedAuth as any
+        storedOauth = {
+          access: oauth.access,
+          refresh: oauth.refresh,
+          expires: oauth.expires,
+          clientId: "databricks-cli",
+          host: oauth.enterpriseUrl,
+        }
+      }
+
+      // Resolve credentials using bridge (handles all 4 auth paths)
+      const credentials = await resolveDatabricksCredentials({
+        storedOauth,
+        host: providerConfig?.options?.host ?? Env.get("DATABRICKS_HOST"),
+        token: Env.get("DATABRICKS_TOKEN"),
+        clientId: Env.get("DATABRICKS_CLIENT_ID"),
+        clientSecret: Env.get("DATABRICKS_CLIENT_SECRET"),
+      })
+
+      if (!credentials) return { autoload: false }
+
+      // Create loader using bridge
+      const loader = createDatabricksOpenCodeLoader(credentials, Installation.VERSION)
+
+      // Discover available models from Databricks workspace
+      let discoveredModels: Record<string, Partial<Model>> = {}
+      try {
+        const discovered = await discoverModels(credentials, { chatOnly: true })
+        if (discovered.length > 0) {
+          const openCodeModels = toOpenCodeModels(discovered)
+          discoveredModels = Object.fromEntries(
+            Object.entries(openCodeModels).map(([id, model]) => [
+              id,
+              {
+                id: ModelID.make(id),
+                providerID: ProviderID.make("databricks"),
+                api: {
+                  id: model.api.id,
+                  npm: model.api.npm,
+                  url: loader.baseURL,
+                },
+                name: model.name,
+                capabilities: model.capabilities,
+                limit: model.limit,
+                status: "active" as const,
+              },
+            ])
+          )
+          log.info("Discovered Databricks models", { count: discovered.length })
+        }
+      } catch (e) {
+        log.warn("Failed to discover Databricks models", { error: e })
+      }
+
+      return {
+        autoload: loader.autoload,
+        options: {
+          baseURL: loader.baseURL,
+        },
+        models: discoveredModels,
+        async getModel(_sdk: any, modelID: string) {
+          return loader.getModel(modelID)
+        },
+      }
+    },
   }
 
   export const Model = z
@@ -1005,6 +1084,19 @@ export namespace Provider {
         const opts = result.options ?? {}
         const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
         mergeProvider(providerID, patch)
+
+        // Merge dynamically discovered models
+        if (result.models && Object.keys(result.models).length > 0) {
+          const provider = providers[providerID]
+          if (provider) {
+            for (const [modelId, model] of Object.entries(result.models)) {
+              // Only add if not already defined (config takes precedence)
+              if (!provider.models[modelId]) {
+                provider.models[modelId] = model as Model
+              }
+            }
+          }
+        }
       }
     }
 

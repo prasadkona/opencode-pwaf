@@ -15,6 +15,7 @@ import { Global } from "../../global"
 import { modify, applyEdits } from "jsonc-parser"
 import { Filesystem } from "../../util/filesystem"
 import { Bus } from "../../bus"
+import { Env } from "../../env"
 
 function getAuthStatusIcon(status: MCP.AuthStatus): string {
   switch (status) {
@@ -60,6 +61,7 @@ export const McpCommand = cmd({
       .command(McpAuthCommand)
       .command(McpLogoutCommand)
       .command(McpDebugCommand)
+      .command(McpDatabricksCommand)
       .demandCommand(),
   async handler() {},
 })
@@ -79,7 +81,16 @@ export const McpListCommand = cmd({
         const mcpServers = config.mcp ?? {}
         const statuses = await MCP.status()
 
-        const servers = Object.entries(mcpServers).filter((entry): entry is [string, McpConfigured] =>
+        // Include auto-generated Databricks MCP servers from status
+        const allServers: Record<string, McpConfigured> = { ...mcpServers } as Record<string, McpConfigured>
+        for (const [key, status] of Object.entries(statuses)) {
+          if (!(key in allServers) && status.status === "connected") {
+            // This is an auto-generated server (like Databricks MCP)
+            allServers[key] = { type: "remote", url: "(auto-configured)" } as McpRemote
+          }
+        }
+
+        const servers = Object.entries(allServers).filter((entry): entry is [string, McpConfigured] =>
           isMcpConfigured(entry[1]),
         )
 
@@ -123,7 +134,9 @@ export const McpListCommand = cmd({
             hint = "\n    " + status.error
           }
 
-          const typeHint = serverConfig.type === "remote" ? serverConfig.url : serverConfig.command.join(" ")
+          const typeHint = serverConfig.type === "remote" 
+            ? (serverConfig.url === "(auto-configured)" ? "Databricks managed MCP" : serverConfig.url)
+            : serverConfig.command.join(" ")
           prompts.log.info(
             `${statusIcon} ${name} ${UI.Style.TEXT_DIM}${statusText}${hint}\n    ${UI.Style.TEXT_DIM}${typeHint}`,
           )
@@ -748,6 +761,212 @@ export const McpDebugCommand = cmd({
         }
 
         prompts.outro("Debug complete")
+      },
+    })
+  },
+})
+
+async function addDatabricksSection(section: Record<string, unknown>, configPath: string) {
+  let text = "{}"
+  if (await Filesystem.exists(configPath)) {
+    text = await Filesystem.readText(configPath)
+  }
+
+  let result = text
+  for (const [key, value] of Object.entries(section)) {
+    const edits = modify(result, ["databricks", key], value, {
+      formattingOptions: { tabSize: 2, insertSpaces: true },
+    })
+    result = applyEdits(result, edits)
+  }
+
+  await Filesystem.write(configPath, result)
+  return configPath
+}
+
+export const McpDatabricksCommand = cmd({
+  command: "databricks",
+  describe: "configure Databricks managed MCP servers",
+  async handler() {
+    await Instance.provide({
+      directory: process.cwd(),
+      async fn() {
+        UI.empty()
+        prompts.intro("Databricks Managed MCP Servers")
+
+        const project = Instance.project
+
+        const [projectConfigPath, globalConfigPath] = await Promise.all([
+          resolveConfigPath(Instance.worktree),
+          resolveConfigPath(Global.Path.config, true),
+        ])
+
+        let configPath = globalConfigPath
+        if (project.vcs === "git") {
+          const scopeResult = await prompts.select({
+            message: "Save Databricks config to",
+            options: [
+              { label: "Current project", value: projectConfigPath, hint: projectConfigPath },
+              { label: "Global", value: globalConfigPath, hint: globalConfigPath },
+            ],
+          })
+          if (prompts.isCancel(scopeResult)) throw new UI.CancelledError()
+          configPath = scopeResult
+        }
+
+        // Workspace host
+        const hostInput = await prompts.text({
+          message: "Databricks workspace URL",
+          placeholder: "https://myworkspace.cloud.databricks.com",
+          initialValue: Env.get("DATABRICKS_HOST") ?? "",
+          validate: (v) => {
+            if (!v) return "Required"
+            try {
+              new URL(v.startsWith("http") ? v : `https://${v}`)
+              return undefined
+            } catch {
+              return "Please enter a valid workspace URL"
+            }
+          },
+        })
+        if (prompts.isCancel(hostInput)) throw new UI.CancelledError()
+
+        const host = (hostInput.startsWith("http") ? hostInput : `https://${hostInput}`).replace(/\/$/, "")
+
+        const section: Record<string, unknown> = { host }
+        const mcp: Record<string, unknown> = {}
+
+        // SQL server (Tier 1)
+        const enableSql = await prompts.confirm({
+          message: "Enable Databricks SQL server? (connects to your SQL warehouses)",
+          initialValue: true,
+        })
+        if (prompts.isCancel(enableSql)) throw new UI.CancelledError()
+        if (!enableSql) {
+          mcp.sql = { enabled: false }
+        }
+
+        // UC Functions (Tier 2)
+        const addFunctions = await prompts.confirm({
+          message: "Add Unity Catalog Functions servers?",
+          initialValue: false,
+        })
+        if (prompts.isCancel(addFunctions)) throw new UI.CancelledError()
+        if (addFunctions) {
+          const functions: Array<{ catalog: string; schema: string }> = []
+          let addMore = true
+          while (addMore) {
+            const catalog = await prompts.text({
+              message: "Unity Catalog name",
+              placeholder: "system",
+              validate: (v) => (!v ? "Required" : undefined),
+            })
+            if (prompts.isCancel(catalog)) throw new UI.CancelledError()
+
+            const schema = await prompts.text({
+              message: "Schema name",
+              placeholder: "ai",
+              validate: (v) => (!v ? "Required" : undefined),
+            })
+            if (prompts.isCancel(schema)) throw new UI.CancelledError()
+
+            functions.push({ catalog, schema })
+
+            const another = await prompts.confirm({ message: "Add another Functions server?", initialValue: false })
+            if (prompts.isCancel(another)) throw new UI.CancelledError()
+            addMore = another
+          }
+          if (functions.length > 0) mcp.functions = functions
+        }
+
+        // Vector Search (Tier 2)
+        const addVectorSearch = await prompts.confirm({
+          message: "Add Vector Search servers?",
+          initialValue: false,
+        })
+        if (prompts.isCancel(addVectorSearch)) throw new UI.CancelledError()
+        if (addVectorSearch) {
+          const vectorSearch: Array<{ catalog: string; schema: string }> = []
+          let addMore = true
+          while (addMore) {
+            const catalog = await prompts.text({
+              message: "Unity Catalog name",
+              placeholder: "prod",
+              validate: (v) => (!v ? "Required" : undefined),
+            })
+            if (prompts.isCancel(catalog)) throw new UI.CancelledError()
+
+            const schema = await prompts.text({
+              message: "Schema name",
+              placeholder: "embeddings",
+              validate: (v) => (!v ? "Required" : undefined),
+            })
+            if (prompts.isCancel(schema)) throw new UI.CancelledError()
+
+            vectorSearch.push({ catalog, schema })
+
+            const another = await prompts.confirm({ message: "Add another Vector Search server?", initialValue: false })
+            if (prompts.isCancel(another)) throw new UI.CancelledError()
+            addMore = another
+          }
+          if (vectorSearch.length > 0) mcp.vectorSearch = vectorSearch
+        }
+
+        // Genie Spaces (Tier 2)
+        const addGenie = await prompts.confirm({
+          message: "Add Genie Space servers?",
+          initialValue: false,
+        })
+        if (prompts.isCancel(addGenie)) throw new UI.CancelledError()
+        if (addGenie) {
+          const genie: Array<{ spaceId: string; name?: string }> = []
+          let addMore = true
+          while (addMore) {
+            const spaceId = await prompts.text({
+              message: "Genie Space ID",
+              placeholder: "01f0abc123def456",
+              validate: (v) => (!v ? "Required" : undefined),
+            })
+            if (prompts.isCancel(spaceId)) throw new UI.CancelledError()
+
+            const nameInput = await prompts.text({
+              message: "Display name (optional)",
+              placeholder: "sales-analytics",
+            })
+            if (prompts.isCancel(nameInput)) throw new UI.CancelledError()
+
+            genie.push({ spaceId, ...(nameInput ? { name: nameInput } : {}) })
+
+            const another = await prompts.confirm({ message: "Add another Genie Space?", initialValue: false })
+            if (prompts.isCancel(another)) throw new UI.CancelledError()
+            addMore = another
+          }
+          if (genie.length > 0) mcp.genie = genie
+        }
+
+        if (Object.keys(mcp).length > 0) section.mcp = mcp
+
+        await addDatabricksSection(section, configPath)
+
+        prompts.log.success(`Databricks MCP config saved to ${configPath}`)
+        prompts.log.info(
+          `The following servers will be auto-connected when credentials are available:\n` +
+            (enableSql ? `  • databricks-sql\n` : "") +
+            (Array.isArray(mcp.functions)
+              ? (mcp.functions as any[]).map((f) => `  • databricks-functions-${f.catalog}-${f.schema}`).join("\n") +
+                "\n"
+              : "") +
+            (Array.isArray(mcp.vectorSearch)
+              ? (mcp.vectorSearch as any[])
+                  .map((v) => `  • databricks-vector-search-${v.catalog}-${v.schema}`)
+                  .join("\n") + "\n"
+              : "") +
+            (Array.isArray(mcp.genie)
+              ? (mcp.genie as any[]).map((g) => `  • databricks-genie-${g.name ?? g.spaceId}`).join("\n")
+              : ""),
+        )
+
+        prompts.outro("Run opencode and the servers will connect automatically")
       },
     })
   },

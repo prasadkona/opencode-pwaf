@@ -13,6 +13,7 @@ import { Instance } from "../../project/instance"
 import type { Hooks } from "@opencode-ai/plugin"
 import { Process } from "../../util/process"
 import { text } from "node:stream/consumers"
+import open from "open"
 
 type PluginAuth = NonNullable<Hooks["auth"]>
 
@@ -76,7 +77,10 @@ async function handlePluginAuth(plugin: { auth: PluginAuth }, provider: string, 
     const authorize = await method.authorize(inputs)
 
     if (authorize.url) {
-      prompts.log.info("Go to: " + authorize.url)
+      open(authorize.url).catch(() => {
+        prompts.log.warn("Could not open browser automatically")
+        prompts.log.info("Please open this URL manually: " + authorize.url)
+      })
     }
 
     if (authorize.method === "auto") {

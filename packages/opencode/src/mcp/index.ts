@@ -19,6 +19,7 @@ import { withTimeout } from "@/util/timeout"
 import { McpOAuthProvider } from "./oauth-provider"
 import { McpOAuthCallback } from "./oauth-callback"
 import { McpAuth } from "./auth"
+import { getDatabricksMcpEntries } from "./databricks"
 import { BusEvent } from "../bus/bus-event"
 import { Bus } from "@/bus"
 import { TuiEvent } from "@/cli/cmd/tui/event"
@@ -189,8 +190,19 @@ export namespace MCP {
       const clients: Record<string, MCPClient> = {}
       const status: Record<string, Status> = {}
 
+      // Inject Databricks managed MCP servers if credentials are available.
+      // User-supplied config entries take precedence: we only add auto-generated
+      // entries whose keys don't already appear in the user's config.
+      const databricksEntries = await getDatabricksMcpEntries().catch(() => [])
+      const mergedConfig: Record<string, Config.Mcp | { enabled: boolean }> = { ...config }
+      for (const { key, mcp } of databricksEntries) {
+        if (!(key in mergedConfig)) {
+          mergedConfig[key] = mcp
+        }
+      }
+
       await Promise.all(
-        Object.entries(config).map(async ([key, mcp]) => {
+        Object.entries(mergedConfig).map(async ([key, mcp]) => {
           if (!isMcpConfigured(mcp)) {
             log.error("Ignoring MCP config entry without type", { key })
             return
@@ -542,10 +554,17 @@ export namespace MCP {
     const config = cfg.mcp ?? {}
     const result: Record<string, Status> = {}
 
-    // Include all configured MCPs from config, not just connected ones
+    // Include all configured MCPs from config
     for (const [key, mcp] of Object.entries(config)) {
       if (!isMcpConfigured(mcp)) continue
       result[key] = s.status[key] ?? { status: "disabled" }
+    }
+
+    // Also include auto-generated entries (like Databricks MCP) that aren't in config
+    for (const [key, status] of Object.entries(s.status)) {
+      if (!(key in result)) {
+        result[key] = status
+      }
     }
 
     return result
