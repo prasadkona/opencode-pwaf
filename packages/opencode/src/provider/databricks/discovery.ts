@@ -212,7 +212,6 @@ function detectModelFamily(endpointName: string): string {
   if (name.includes("gemini") || name.includes("gemma")) return "gemini"
   if (name.includes("llama") || name.includes("meta-llama")) return "llama"
   if (name.includes("qwen")) return "qwen"
-  if (name.includes("mistral")) return "mistral"
   
   return "other"
 }
