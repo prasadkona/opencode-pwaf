@@ -75,7 +75,10 @@ export namespace Config {
     return merged
   }
 
-  export const state = Instance.state(async () => {
+  let _state: (() => Promise<{ config: Info; directories: string[]; deps: Promise<void>[] }>) | undefined
+  function state(): Promise<{ config: Info; directories: string[]; deps: Promise<void>[] }> {
+    if (!_state) {
+      _state = Instance.state(async () => {
     const auth = await Auth.all()
 
     // Config loading order (low -> high precedence): https://opencode.ai/docs/config#precedence-order
@@ -263,7 +266,10 @@ export namespace Config {
       directories,
       deps,
     }
-  })
+      })
+    }
+    return _state()
+  }
 
   export async function waitForDependencies() {
     const deps = await state().then((x) => x.deps)

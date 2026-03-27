@@ -134,7 +134,13 @@ export const TuiThreadCommand = cmd({
         ),
       })
       worker.onerror = (e) => {
-        Log.Default.error(e)
+        Log.Default.error("worker.onerror fired", {
+          message: e.message,
+          filename: e.filename,
+          lineno: e.lineno,
+          colno: e.colno,
+          error: e.error instanceof Error ? { name: e.error.name, message: e.error.message, stack: e.error.stack } : String(e.error),
+        })
       }
 
       const client = Rpc.client<typeof rpc>(worker)

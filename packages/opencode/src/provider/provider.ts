@@ -690,9 +690,10 @@ export namespace Provider {
         clientSecret: Env.get("DATABRICKS_CLIENT_SECRET"),
       })
 
-      if (!credentials) return { autoload: false }
+      if (!credentials) {
+        return { autoload: false }
+      }
 
-      // Create loader using bridge
       const loader = createDatabricksOpenCodeLoader(credentials, Installation.VERSION)
 
       // Discover available models from Databricks workspace
