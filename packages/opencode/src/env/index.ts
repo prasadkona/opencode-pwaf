@@ -3,8 +3,8 @@ import { Instance } from "../project/instance"
 export namespace Env {
   // Lazy initialization avoids circular dependency TDZ error when the worker
   // thread loads modules in a different order than the main thread.
-  let _state: ReturnType<typeof Instance.state> | undefined
-  function state() {
+  let _state: (() => Record<string, string | undefined>) | undefined
+  function state(): Record<string, string | undefined> {
     if (!_state) {
       _state = Instance.state(() => {
         // Create a shallow copy to isolate environment per instance
